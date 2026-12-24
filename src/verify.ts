@@ -49,6 +49,7 @@ export function verificationLabel(command: string): string {
       segment
         .replace(/(?<!\|)\|(?!\|)[\s\S]*$/, "")
         .replace(/\s+\d?>>?\s*\S+|\s+\d?>&\d/g, "")
+        .replace(/^[\s(]+|(?<!\([^()]*)\)+\s*$/g, "")
         .replace(/^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)+/, "")
         .trim()
     )

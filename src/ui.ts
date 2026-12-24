@@ -4,12 +4,12 @@ import { networkInterfaces } from "node:os";
 import { spawnSync } from "node:child_process";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildAgentContext, buildTeamTimelineExport, deriveContextBlocks, summarizeHandoff } from "./handoff.js";
+import { buildAgentContext, buildTeamTimelineExport, createHandoff, deriveContextBlocks, summarizeHandoff } from "./handoff.js";
 import { createContextPack, renderContextPackOutput } from "./pack.js";
 import { redactSecrets } from "./redact.js";
-import { SOURCE_AGENTS, sourceSessionDirs } from "./session.js";
+import { SOURCE_AGENTS, listSessionCandidates, sourceSessionDirs } from "./session.js";
 import { openStore } from "./store.js";
-import type { ContextBlock, ContextPack, SourceAgent, UiStatus } from "./types.js";
+import type { ContextBlock, ContextPack, SessionListItem, SourceAgent, UiStatus } from "./types.js";
 import { CtxError } from "./util.js";
 import { VERSION } from "./version.js";
 
@@ -57,7 +57,7 @@ export async function startUi(options: UiOptions = {}): Promise<RunningUi> {
   for (const port of ports) {
     const server = createServer((req, res) => {
       handle(req, res, allowedHosts).catch((error: unknown) => {
-        const status = error instanceof HttpError ? error.status : 500;
+        const status = error instanceof HttpError ? error.status : error instanceof CtxError ? 422 : 500;
         if (!res.headersSent) sendJson(res, status, { error: error instanceof Error ? error.message : "Unknown error" });
         else res.end();
       });
@@ -112,11 +112,28 @@ async function handle(req: IncomingMessage, res: ServerResponse, allowedHosts: S
 
   if (path === "/api/tasks") return withStore((store) => sendJson(res, 200, { tasks: store.listTasks() }));
 
-  if (path === "/api/handoffs") {
+  if (path === "/api/sessions") {
+    if (method !== "GET") return sendJson(res, 405, { error: "Use GET" });
+    requireThisMachine(req);
+    return sendJson(res, 200, { sessions: listSessions() });
+  }
+
+  if (path === "/api/handoffs" && method === "POST") {
+    requireThisMachine(req);
+    const packet = await captureSession(await readJsonBody(req));
     return withStore((store) => {
-      const packets = store.listHandoffPackets(url.searchParams.get("task") || undefined);
+      store.saveHandoff(packet);
+      sendJson(res, 201, { handoff: summarizeHandoff(packet), markdown: packet.markdown });
+    });
+  }
+
+  if (path === "/api/handoffs") {
+    if (method !== "GET") return sendJson(res, 405, { error: "Use GET or POST" });
+    return withStore((store) => {
+      const task = url.searchParams.get("task") || undefined;
       // The list view only needs the compact summary; full packets carry transcripts and diffs.
-      sendJson(res, 200, { handoffs: url.searchParams.get("view") === "list" ? packets.map(summarizeHandoff) : packets });
+      if (url.searchParams.get("view") !== "list") return sendJson(res, 200, { handoffs: store.listHandoffPackets(task) });
+      sendJson(res, 200, { handoffs: store.listHandoffItems().filter((item) => !task || item.task === task) });
     });
   }
 
@@ -213,6 +230,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, allowedHosts: S
 
   if (path === "/api/files/open") {
     if (method !== "POST") return sendJson(res, 405, { error: "Use POST" });
+    requireThisMachine(req);
     const body = await readJsonBody(req);
     const repoPath = typeof body.repoPath === "string" ? body.repoPath : "";
     if (!(await isKnownRepoPath(repoPath))) return sendJson(res, 403, { ok: false, error: "Repository is not in any saved handoff" });
@@ -252,7 +270,42 @@ async function withStore(fn: (store: Awaited<ReturnType<typeof openStore>>) => v
 }
 
 // ---------------------------------------------------------------------------
+// Capture
+
+const MAX_LISTED_SESSIONS = 200;
+
+/** Sessions from every agent and folder, newest first. Paths to the logs stay on the server. */
+function listSessions(): SessionListItem[] {
+  return listSessionCandidates({ cwd: process.cwd(), all: true })
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, MAX_LISTED_SESSIONS)
+    .map(({ source, id, cwd, title, updatedAt }) => ({ source, id, cwd, title, updatedAt }));
+}
+
+/** Capture a session by agent and id, against the repository it ran in. The client never supplies a path. */
+async function captureSession(body: Record<string, unknown>) {
+  const source = SOURCE_AGENTS.find((agent) => agent === body.source);
+  if (!source || typeof body.sessionId !== "string" || !body.sessionId) throw new HttpError(400, "Pass a source and a sessionId from /api/sessions");
+  const session = listSessionCandidates({ cwd: process.cwd(), from: source, all: true, id: body.sessionId }).find((candidate) => candidate.id === body.sessionId);
+  if (!session) throw new HttpError(404, "Session not found. It may have been deleted.");
+  if (!session.cwd || !existsSync(session.cwd)) throw new HttpError(422, `The folder this session ran in no longer exists${session.cwd ? `: ${session.cwd}` : "."}`);
+  return createHandoff({
+    cwd: session.cwd,
+    candidate: session,
+    task: typeof body.task === "string" && body.task.trim() ? body.task : undefined,
+    includeTranscript: body.includeTranscript !== false
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Request guards
+
+/** With `--host 0.0.0.0`, other devices may read saved handoffs but not browse sessions, capture, or open files here. */
+function requireThisMachine(req: IncomingMessage): void {
+  const address = req.socket.remoteAddress || "";
+  if (address === "::1" || /^(?:::ffff:)?127\./.test(address) || address === req.socket.localAddress) return;
+  throw new HttpError(403, "Only available on the machine running ContextPool");
+}
 
 function allowedHostnames(boundHost: string): Set<string> {
   const hosts = new Set(LOOPBACK);

@@ -1,4 +1,4 @@
-import type { ContextBlock, ContextPack, HandoffListItem, HandoffPacket, UiStatus } from "../../types";
+import type { ContextBlock, ContextPack, HandoffListItem, HandoffPacket, SessionListItem, UiStatus } from "../../types";
 
 export type TaskSummary = { task: string; handoffCount: number; latestAt: string };
 
@@ -12,6 +12,9 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
 export const fetchStatus = () => api<UiStatus>("/api/status");
 export const fetchHandoffs = () => api<{ handoffs: HandoffListItem[] }>("/api/handoffs?view=list").then((data) => data.handoffs);
 export const fetchHandoff = (id: string) => api<{ handoff: HandoffPacket }>(`/api/handoffs/${encodeURIComponent(id)}`).then((data) => data.handoff);
+export const fetchSessions = () => api<{ sessions: SessionListItem[] }>("/api/sessions").then((data) => data.sessions);
+export const captureSession = (session: SessionListItem, includeTranscript: boolean) =>
+  api<{ handoff: HandoffListItem; markdown: string }>("/api/handoffs", { method: "POST", body: JSON.stringify({ source: session.source, sessionId: session.id, includeTranscript }) });
 export const fetchTasks = () => api<{ tasks: TaskSummary[] }>("/api/tasks").then((data) => data.tasks);
 export const fetchPacks = () => api<{ packs: ContextPack[] }>("/api/context-packs").then((data) => data.packs);
 export const fetchBlocks = (handoffId: string) => api<{ blocks: ContextBlock[] }>(`/api/context-blocks?handoff=${encodeURIComponent(handoffId)}`).then((data) => data.blocks);

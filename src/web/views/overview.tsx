@@ -11,6 +11,7 @@ import { AgentLogo, AgentTile } from "@/components/agent-logo";
 import { ActivityChart } from "@/components/charts/activity";
 import { AgentBreakdown, HotFiles, Sparkline, VerificationBreakdown } from "@/components/charts/bars";
 import { RelayMap } from "@/components/charts/relay";
+import { HandOffButton } from "@/components/hand-off";
 import { ChecksBadge, HandoffActions, PhaseBadge, RepoLine } from "@/components/handoff-bits";
 import { HandoffRow } from "@/views/handoffs";
 import { InlineText } from "@/components/inline-text";
@@ -28,7 +29,7 @@ export function OverviewView() {
 
   return (
     <div className="mx-auto w-full max-w-[1160px] px-4 pb-20 pt-8 sm:px-8">
-      <PageHeader title="Overview" description="Every session you’ve handed off between agents on this machine." />
+      <PageHeader title="Overview" description="Every session you’ve handed off between agents on this machine." actions={<HandOffButton variant="secondary" />} />
 
       <LatestHandoff item={latest} />
 
@@ -215,7 +216,7 @@ function Onboarding() {
   const copy = useCopy();
   const steps = [
     { title: "Work with any agent as usual", body: "Codex, Claude Code, Gemini CLI, or Antigravity. ContextPool reads their session logs; it never talks to them." },
-    { title: "Hand off when you switch", body: "In the repo, run the command below. It captures the session and git state, and copies a handoff to your clipboard.", command: "ctxpool handoff" },
+    { title: "Hand off when you switch", body: "Pick the session above, or run the command below in its repo. Either way the session and git state are captured and the handoff is copied to your clipboard.", command: "ctxpool handoff" },
     { title: "Paste it into the next agent", body: "Or connect the agent over MCP and it can fetch the handoff itself. New handoffs show up here automatically." }
   ];
   return (
@@ -227,6 +228,9 @@ function Onboarding() {
       </div>
       <h1 className="mt-6 text-[28px] font-semibold leading-tight tracking-[-0.025em]">Hand off your first session</h1>
       <p className="mt-2 max-w-[560px] text-[15px] leading-7 text-muted-foreground">ContextPool turns the session you just worked in into a short brief the next agent can act on: what was asked, the plan, which checks passed, what changed, and what to do next.</p>
+      <div className="mt-5">
+        <HandOffButton />
+      </div>
 
       <ol className="mt-8 space-y-px overflow-hidden rounded-lg border border-border">
         {steps.map((step, index) => (

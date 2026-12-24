@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ArrowLeftRight, CornerDownLeft, Layers, LayoutGrid, Plug, Plus, Search } from "lucide-react";
 import { useData } from "@/lib/data";
+import { useHandOff } from "@/components/hand-off";
 import { timeAgo } from "@/lib/format";
 import { navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -12,6 +13,7 @@ type Item = { id: string; group: string; label: string; detail?: string; icon: R
 /** ⌘K: jump to any page, handoff, task, or pack. */
 export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { handoffs, packs, tasks } = useData();
+  const handOff = useHandOff();
   const [query, setQuery] = React.useState("");
   const [index, setIndex] = React.useState(0);
   const list = React.useRef<HTMLUListElement>(null);
@@ -25,6 +27,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
 
   const items = React.useMemo<Item[]>(() => {
     const pages: Item[] = [
+      { id: "p-hand-off", group: "Go to", label: "Hand off a session", icon: <ArrowLeftRight />, keywords: "hand off capture copy session new handoff", go: handOff },
       { id: "p-overview", group: "Go to", label: "Overview", icon: <LayoutGrid />, keywords: "overview dashboard charts", go: () => navigate("/") },
       { id: "p-handoffs", group: "Go to", label: "Handoffs", icon: <ArrowLeftRight />, keywords: "handoffs sessions list", go: () => navigate("/handoffs") },
       { id: "p-packs", group: "Go to", label: "Context packs", icon: <Layers />, keywords: "packs context", go: () => navigate("/packs") },
@@ -45,7 +48,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
       ...tasks.map((task) => ({ id: `t-${task.task}`, group: "Tasks", label: task.task, detail: `${task.handoffCount} handoffs`, icon: <ArrowLeftRight />, keywords: `task ${task.task}`.toLowerCase(), go: () => navigate("/handoffs", { task: task.task }) })),
       ...packs.map((pack) => ({ id: pack.id, group: "Context packs", label: pack.name, detail: `${pack.items.length} blocks`, icon: <Layers />, keywords: `pack ${pack.name}`.toLowerCase(), go: () => navigate(`/packs/${pack.id}`) }))
     ];
-  }, [handoffs, packs, tasks]);
+  }, [handoffs, packs, tasks, handOff]);
 
   const results = React.useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -54,7 +57,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
     const perGroup = new Map<string, number>();
     for (const item of matches) {
       const count = perGroup.get(item.group) || 0;
-      if (count >= (words.length ? 8 : 5)) continue;
+      if (count >= (words.length ? 8 : 6)) continue;
       perGroup.set(item.group, count + 1);
       limited.push(item);
     }

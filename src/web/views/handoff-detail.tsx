@@ -307,6 +307,7 @@ function Details({ packet, summary }: { packet: HandoffPacket; summary: HandoffC
               <Copy className="size-3 shrink-0 text-faint opacity-0 group-hover:opacity-100" />
             </button>
           ],
+          ...(packet.sourceSession?.models?.length ? [["Model", <span className="break-all font-mono text-[12px]">{[...packet.sourceSession.models].reverse().join(", ")}</span>]] : []),
           ["Transcript", plural(session.transcriptItems, "entry", "entries")]
         ] as [string, React.ReactNode][])
       : []),

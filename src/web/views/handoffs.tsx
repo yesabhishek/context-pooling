@@ -8,6 +8,7 @@ import { href, navigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { AgentLogo, AgentTile } from "@/components/agent-logo";
 import { DiffCount } from "@/components/charts/bars";
+import { HandOffButton } from "@/components/hand-off";
 import { ChecksBadge, PhaseBadge, RepoLine } from "@/components/handoff-bits";
 import { InlineText } from "@/components/inline-text";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,8 @@ export function HandoffsView({ query }: { query: URLSearchParams }) {
     <div className="mx-auto w-full max-w-[1160px] px-4 pb-20 pt-8 sm:px-8">
       <PageHeader
         title={filters.task ? filters.task : "Handoffs"}
-        description={filters.task ? `${plural(visible.length, "handoff")} for this task` : "Sessions captured with ctxpool handoff, newest first."}
+        description={filters.task ? `${plural(visible.length, "handoff")} for this task` : "Sessions you’ve handed off, newest first."}
+        actions={<HandOffButton />}
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -162,8 +164,8 @@ export function HandoffsView({ query }: { query: URLSearchParams }) {
               Try another search, or show every agent and task.
             </EmptyState>
           ) : (
-            <EmptyState icon={<ArrowLeftRight />} title="No handoffs yet">
-              Run <code className="font-mono">ctxpool handoff</code> in a repo where you’ve used an agent. It will show up here.
+            <EmptyState icon={<ArrowLeftRight />} title="No handoffs yet" action={<HandOffButton />}>
+              Pick a session here, or run <code className="font-mono">ctxpool handoff</code> in a repo where you’ve used an agent.
             </EmptyState>
           )}
         </div>

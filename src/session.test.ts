@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   encodeClaudeProjectPath,
+  forEachLine,
   listSessionCandidates,
   parseAntigravitySession,
   parseClaudeSession,
@@ -88,6 +89,135 @@ describe("Claude sessions", () => {
     ]);
   });
 
+  it("keeps prompts typed while Claude was still working", () => {
+    const cwd = tempDir("work");
+    const queued = (prompt: unknown, extra: Record<string, unknown> = {}) => ({
+      type: "attachment",
+      uuid: `q-${JSON.stringify(prompt).length}`,
+      sessionId: "claude-session",
+      cwd,
+      attachment: { type: "queued_command", prompt, commandMode: "prompt", origin: { kind: "human" }, ...extra }
+    });
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, "Add retries."),
+      claude.assistant(cwd, [claude.text("Working on it.")]),
+      queued("Also cap the delay at 30 seconds."),
+      queued([{ type: "text", text: "Match this design." }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }]),
+      queued("<task-notification>done</task-notification>", { commandMode: "task-notification", origin: { kind: "task-notification" } }),
+      queued("Internal nudge", { isMeta: true }),
+      queued("Please rebase first.", { origin: { kind: "peer", from: "other" } })
+    ]);
+
+    const session = parseClaudeSession(path);
+    expect(session.transcript.filter((entry) => entry.role === "user").map((entry) => entry.text)).toEqual([
+      "Add retries.",
+      "Also cap the delay at 30 seconds.",
+      "Match this design.\n[1 image attached, not included here]"
+    ]);
+    // Another agent's message is kept, but never as something the user said.
+    expect(session.transcript.at(-1)).toMatchObject({ role: "tool", text: "Message from another session: Please rebase first." });
+  });
+
+  it("records answers to questions and feedback on declined calls as the user's words", () => {
+    const cwd = tempDir("work");
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, "Pick a database."),
+      claude.assistant(cwd, [claude.toolUse("a1", "AskUserQuestion", { questions: [] }), claude.toolUse("a2", "Edit", { file_path: join(cwd, "db.ts") })]),
+      claude.user(cwd, [claude.toolResult("a1", 'User has answered your questions: "Which database?"="SQLite".')], { toolUseResult: { questions: [], answers: { "Which database?": "SQLite" } } }),
+      claude.user(cwd, [claude.toolResult("a2", "The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nKeep db.ts as it is.", true)])
+    ]);
+
+    const session = parseClaudeSession(path);
+    expect(session.transcript.filter((entry) => entry.role === "user").map((entry) => entry.text)).toEqual(["Pick a database.", "Which database? → SQLite", "Keep db.ts as it is."]);
+    expect(session.edits).toEqual([]);
+  });
+
+  it("does not report declined or blocked commands as failed checks", () => {
+    const cwd = tempDir("work");
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, "Run the tests."),
+      claude.assistant(cwd, [claude.toolUse("t1", "Bash", { command: "npm test" })]),
+      claude.user(cwd, [claude.toolResult("t1", "Permission to use Bash was denied.", true)]),
+      claude.assistant(cwd, [claude.toolUse("t2", "Bash", { command: "npm run build" })]),
+      claude.user(cwd, [claude.toolResult("t2", "Command timed out after 2m 0s", true)])
+    ]);
+    expect(parseClaudeSession(path).commands).toMatchObject([{ command: "npm run build", status: "failed" }]);
+  });
+
+  it("drops turns the user rewound", () => {
+    const cwd = tempDir("work");
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, "Add a cache.", { uuid: "u1" }),
+      claude.assistant(cwd, [claude.text("Which one?")]),
+      claude.user(cwd, "Use Redis.", { uuid: "u2" }),
+      claude.assistant(cwd, [claude.toolUse("e1", "Write", { file_path: join(cwd, "redis.ts") })]),
+      { type: "last-prompt", leafUuid: null, rewound: true, cutUuid: "u2", sessionId: "claude-session" },
+      claude.user(cwd, "Use an in-memory map.", { uuid: "u3" })
+    ]);
+    const session = parseClaudeSession(path);
+    expect(session.transcript.map((entry) => entry.text)).toEqual(["Add a cache.", "Which one?", "Use an in-memory map."]);
+    expect(session.edits).toEqual([]);
+  });
+
+  it("follows the task tools and the model in use", () => {
+    const cwd = tempDir("work");
+    const reply = (model: string, ...blocks: unknown[]) => {
+      const record = claude.assistant(cwd, blocks);
+      return { ...record, message: { ...record.message, model } };
+    };
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, "Ship it."),
+      reply("claude-opus-5-6", claude.toolUse("1", "TaskCreate", { subject: "Write tests" }), claude.toolUse("2", "TaskCreate", { subject: "Old idea" }), claude.toolUse("3", "TaskCreate", { subject: "Release" })),
+      reply("<synthetic>", claude.text("Interrupted once.")),
+      reply("claude-sonnet-5-6", claude.toolUse("4", "TaskUpdate", { taskId: "1", status: "completed" }), claude.toolUse("5", "TaskUpdate", { taskId: "2", status: "deleted" }), claude.toolUse("6", "TaskUpdate", { taskId: "3", status: "in_progress" }))
+    ]);
+    const session = parseClaudeSession(path);
+    expect(session.plan).toEqual([
+      { text: "Write tests", status: "completed" },
+      { text: "Release", status: "in_progress" }
+    ]);
+    expect(session.models).toEqual(["claude-opus-5-6", "claude-sonnet-5-6"]);
+  });
+
+  it("reads every entry of a very long session", () => {
+    const cwd = tempDir("work");
+    const filler = "é".repeat(300_000);
+    const records: unknown[] = [];
+    for (let index = 0; index < 40; index++) {
+      records.push(claude.user(cwd, `Request number ${index}`), claude.assistant(cwd, [claude.toolUse(`t${index}`, "Read", { file_path: "a" })]), claude.user(cwd, [claude.toolResult(`t${index}`, filler)]));
+    }
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), records);
+    writeFileSync(path, '\n{"type":"user","mess', { flag: "a" });
+    expect(statSync(path).size).toBeGreaterThan(20_000_000);
+
+    const session = parseClaudeSession(path);
+    expect(session.transcript.filter((entry) => entry.role === "user")).toHaveLength(40);
+    // The half-written last line belongs to a running agent, not a damaged log.
+    expect(session.stats).toMatchObject({ userMessages: 40, unreadable: 0 });
+  });
+
+  it("splits lines correctly across read chunks", () => {
+    const path = join(tempDir("lines"), "x.txt");
+    const long = "é😀".repeat(1_500_000);
+    writeFileSync(path, `a\r\n\n${long}\nlast`);
+    const lines: string[] = [];
+    forEachLine(path, (line) => void lines.push(line));
+    expect(lines.length).toBe(3);
+    expect(lines[1] === long).toBe(true);
+    expect([lines[0], lines[2]]).toEqual(["a", "last"]);
+  });
+
+  it("redacts secrets before shortening text, so none is cut in half", () => {
+    const cwd = tempDir("work");
+    const secret = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab";
+    const path = writeJsonl(join(env.claudeHome, "s.jsonl"), [
+      claude.user(cwd, `${"x ".repeat(735)}${secret} is the token`),
+      claude.assistant(cwd, [claude.toolUse("t1", "Bash", { command: `${"echo a; ".repeat(47)}echo ${secret}` })]),
+      claude.user(cwd, [claude.toolResult("t1", `Exit code 1\nerror: ${"y ".repeat(85)}${secret}`, true)])
+    ]);
+    expect(JSON.stringify(parseClaudeSession(path))).not.toContain("ghp_aBc");
+  });
+
   it("encodes project folders the way Claude Code does", () => {
     expect(encodeClaudeProjectPath("/Users/a/my.app/web_ui")).toBe("-Users-a-my-app-web-ui");
   });
@@ -137,6 +267,30 @@ describe("Codex sessions", () => {
     ]);
     expect(session.commands).toMatchObject([{ command: "pytest -q", status: "passed", exitCode: 0 }]);
     expect(session.edits?.map((edit) => edit.path)).toEqual(["importer.py"]);
+  });
+});
+
+describe("Codex turns and items", () => {
+  it("drops rolled-back turns and declined work, and keeps searches and models", () => {
+    const cwd = tempDir("work");
+    const path = writeJsonl(join(env.codexHome, "sessions/x.jsonl"), [
+      codex.meta("c1", cwd),
+      { type: "turn_context", payload: { cwd, model: "gpt-5.5-codex" } },
+      codex.userMessage("Add search."),
+      codex.item({ type: "Extension", kind: "webSearch", query: "sqlite fts5" }),
+      codex.item({ type: "Reasoning", summary_text: ["private"] }),
+      codex.userMessage("Use Elasticsearch."),
+      codex.fileChange(join(cwd, "elastic.ts")),
+      { type: "event_msg", payload: { type: "thread_rolled_back", num_turns: 1 } },
+      codex.userMessage("Use FTS5."),
+      codex.item({ type: "CommandExecution", command: ["/bin/zsh", "-lc", "npm test"], status: "declined" }),
+      codex.item({ type: "FileChange", changes: { [join(cwd, "no.ts")]: { type: "update" } }, status: "declined" })
+    ]);
+    const session = parseCodexSession(path);
+    expect(session.transcript.map((entry) => entry.text)).toEqual(["Add search.", "webSearch: sqlite fts5", "Use FTS5.", "Shell: npm test (declined)"]);
+    expect(session.edits).toEqual([]);
+    expect(session.commands).toEqual([]);
+    expect(session.models).toEqual(["gpt-5.5-codex"]);
   });
 });
 
@@ -406,6 +560,37 @@ describe("session discovery", () => {
     expect(error?.message).toMatch(/^(?:Codex|Claude|Gemini), (?:Codex|Claude|Gemini), and (?:Codex|Claude|Gemini) were all active/);
     expect(error?.hint).toMatch(/^Re-run with --from \w+ \(most recent\), --from \w+, or --from \w+\.$/);
     expect(resolveSessionSource({ cwd, from: "gemini" }).id).toBe("gemini-1");
+  });
+
+  it("finds Claude sessions from subfolders, and from every folder with all", () => {
+    const repo = realpathSync(tempDir("repo"));
+    const elsewhere = realpathSync(tempDir("elsewhere"));
+    mkdirSync(join(repo, "packages/api"), { recursive: true });
+    const session = (cwd: string, id: string) =>
+      writeJsonl(join(env.claudeHome, "projects", encodeClaudeProjectPath(cwd), `${id}.jsonl`), [claude.user(cwd, `Work in ${id}`, { sessionId: id })]);
+    session(repo, "root-session");
+    session(join(repo, "packages/api"), "api-session");
+    session(elsewhere, "other-session");
+
+    const ids = (all?: boolean) => listSessionCandidates({ cwd: repo, repoRoot: repo, from: "claude", all }).map((candidate) => candidate.id).sort();
+    expect(ids()).toEqual(["api-session", "root-session"]);
+    expect(ids(true)).toEqual(["api-session", "other-session", "root-session"]);
+    expect(resolveSessionSource({ cwd: repo, repoRoot: repo, session: "other-session" }).matchedCwd).toBe(false);
+  });
+
+  it("finds this repo's session behind hundreds of newer ones", () => {
+    const cwd = tempDir("work");
+    const old = writeJsonl(join(env.codexHome, "sessions/old.jsonl"), [codex.meta("mine", cwd)]);
+    utimesSync(old, new Date(0), new Date(0));
+    for (let index = 0; index < 230; index++) writeJsonl(join(env.codexHome, `sessions/n${index}.jsonl`), [codex.meta(`n${index}`, "/elsewhere")]);
+    expect(resolveSessionSource({ cwd, from: "codex" }).id).toBe("mine");
+  });
+
+  it("refuses an id prefix that matches several sessions", () => {
+    const cwd = tempDir("work");
+    for (const id of ["abc-1", "abc-2"]) writeJsonl(join(env.codexHome, `sessions/${id}.jsonl`), [codex.meta(id, cwd)]);
+    expect(() => resolveSessionSource({ cwd, session: "abc" })).toThrow('"abc" matches 2 sessions.');
+    expect(resolveSessionSource({ cwd, session: "abc-1" }).id).toBe("abc-1");
   });
 
   it("resolves an explicit session by path or id prefix", () => {

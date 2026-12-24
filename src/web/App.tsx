@@ -9,6 +9,7 @@ import { useTheme, type ThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { AgentLogo, AgentStack } from "@/components/agent-logo";
 import { CommandMenu } from "@/components/command-menu";
+import { HandOffProvider } from "@/components/hand-off";
 import { Button, IconButton } from "@/components/ui/button";
 import { Kbd, Spinner } from "@/components/ui/misc";
 import { ToastProvider, useToast } from "@/components/ui/toast";
@@ -40,7 +41,9 @@ function DataWithToasts() {
   );
   return (
     <DataProvider onNewHandoff={onNewHandoff}>
-      <Shell />
+      <HandOffProvider>
+        <Shell />
+      </HandOffProvider>
     </DataProvider>
   );
 }

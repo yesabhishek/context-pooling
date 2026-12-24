@@ -5,13 +5,13 @@ import { spawn } from "node:child_process";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { copyToClipboard } from "./clipboard.js";
 import { glyph, heading, line, note, plural, print, printError, relativeTime, rows, style, table, tildePath } from "./format.js";
-import { buildTeamTimelineExport, createHandoff } from "./handoff.js";
+import { buildTeamTimelineExport, createHandoff, renderAgentContextMarkdown } from "./handoff.js";
 import { DEFAULT_CONFIG, ensureCtxDirs, getCtxPaths, loadConfig } from "./paths.js";
 import { gitTopLevel } from "./repo.js";
 import { listSessionCandidates, SOURCE_AGENTS, sourceLabel, sourceSessionDirs, type SessionFrom } from "./session.js";
-import { openStore } from "./store.js";
-import { formatTokens } from "./text.js";
-import type { HandoffPacket } from "./types.js";
+import { openStore, type CtxStore } from "./store.js";
+import { estimateTokens, formatTokens } from "./text.js";
+import type { HandoffPacket, SessionStats } from "./types.js";
 import { CtxError } from "./util.js";
 import { VERSION } from "./version.js";
 
@@ -102,6 +102,27 @@ program
   });
 
 program
+  .command("copy")
+  .description("Copy a saved handoff to the clipboard again")
+  .argument("[task]", "Task name, or `latest`", "latest")
+  .option("--id <id>", "A specific handoff id instead of a task's latest")
+  .option("--no-transcript", "Leave the recent transcript out")
+  .option("--json", "Print machine-readable output")
+  .action((target: string, options: { id?: string; transcript: boolean; json?: boolean }) =>
+    withStore((store) => {
+      const handoff = findHandoff(store, target === "latest" ? undefined : target, options.id);
+      const markdown = options.transcript ? handoff.markdown : renderAgentContextMarkdown(handoff);
+      const copied = copyToClipboard(markdown);
+      if (options.json) return printJson({ id: handoff.id, task: handoff.task, tokens: estimateTokens(markdown), copied });
+      if (!copied) throw new CtxError("No clipboard is available here.", `Print it instead: ctxpool show --id ${handoff.id}`);
+      print([
+        line(`${glyph.ok} Copied ${style.bold(handoff.task)} ${style.dim(`· ${relativeTime(handoff.createdAt)} · ~${formatTokens(estimateTokens(markdown))} tokens`)}`),
+        note("  Paste it into the next agent.")
+      ]);
+    })
+  );
+
+program
   .command("sessions")
   .description("List the Codex, Claude, Gemini, and Antigravity sessions ContextPool can read")
   .addOption(fromOption())
@@ -111,8 +132,9 @@ program
   .action((options: { from: SessionFrom; all?: boolean; limit: number; json?: boolean }) => {
     const cwd = process.cwd();
     const repoRoot = gitTopLevel(cwd);
-    const candidates = listSessionCandidates({ cwd, repoRoot, from: options.from });
-    const visible = (options.all ? candidates : candidates.filter((candidate) => candidate.matchedCwd)).slice(0, options.limit);
+    const candidates = listSessionCandidates({ cwd, repoRoot, from: options.from, all: options.all });
+    const listed = options.all ? candidates : candidates.filter((candidate) => candidate.matchedCwd);
+    const visible = listed.slice(0, options.limit);
     if (options.json) return printJson(visible);
 
     const place = basename(repoRoot || cwd);
@@ -138,6 +160,7 @@ program
         ])
       ),
       "",
+      ...(listed.length > visible.length ? [note(`Showing ${visible.length} of ${listed.length}. Use --limit ${listed.length} to see them all.`)] : []),
       pick ? note("● is what `ctxpool handoff` will use.") : note("None of these ran in this folder. Pass --session <id> to pick one.")
     ]);
   });
@@ -168,15 +191,7 @@ program
   .option("--json", "Print the full packet as JSON")
   .action((target: string, options: { task?: string; id?: string; json?: boolean }) =>
     withStore((store) => {
-      if (options.id) {
-        const handoff = store.getHandoffById(options.id);
-        if (!handoff) throw new CtxError(`No handoff with id "${options.id}".`, "Pass a task name instead. `ctxpool tasks` lists them.");
-        if (options.json) return printJson(handoff);
-        return void process.stdout.write(`${handoff.markdown}\n`);
-      }
-      const task = options.task || (target === "latest" ? undefined : target);
-      const handoff = store.getLatestHandoff(task);
-      if (!handoff) throw new CtxError(task ? `No handoff found for "${task}".` : "No handoffs yet.", "Run `ctxpool handoff` to capture one, or `ctxpool tasks` to list tasks.");
+      const handoff = findHandoff(store, options.task || (target === "latest" ? undefined : target), options.id);
       if (options.json) return printJson(handoff);
       process.stdout.write(`${handoff.markdown}\n`);
     })
@@ -291,6 +306,17 @@ program.parseAsync(process.argv).catch((error: unknown) => {
 
 // ---------------------------------------------------------------------------
 
+function findHandoff(store: CtxStore, task?: string, id?: string): HandoffPacket {
+  if (id) {
+    const handoff = store.getHandoffById(id);
+    if (!handoff) throw new CtxError(`No handoff with id "${id}".`, "Pass a task name instead. `ctxpool tasks` lists them.");
+    return handoff;
+  }
+  const handoff = store.getLatestHandoff(task);
+  if (!handoff) throw new CtxError(task ? `No handoff found for "${task}".` : "No handoffs yet.", "Run `ctxpool handoff` to capture one, or `ctxpool tasks` to list tasks.");
+  return handoff;
+}
+
 async function capture(options: CaptureOptions): Promise<HandoffPacket> {
   const config = loadConfig();
   const packet = await createHandoff({
@@ -324,7 +350,7 @@ function printHandoff(packet: HandoffPacket, outcome: "copied" | "saved" | "capt
     outcome === "copied"
       ? `${glyph.ok} Copied to clipboard ${style.dim(`· ~${formatTokens(packet.tokenEstimate || 0)} tokens`)}`
       : outcome === "saved"
-        ? `${glyph.warn} Clipboard unavailable ${style.dim("· saved to disk")}`
+        ? `${glyph.warn} No clipboard here ${style.dim(`· print it with: ctxpool show --id ${packet.id}`)}`
         : `${glyph.ok} Saved ${style.dim(`· ~${formatTokens(packet.tokenEstimate || 0)} tokens`)}`;
 
   print([
@@ -334,6 +360,7 @@ function printHandoff(packet: HandoffPacket, outcome: "copied" | "saved" | "capt
       ["Task", packet.task],
       ["Source", session ? [sourceLabel(session.source), session.threadName, relativeTime(session.updatedAt)].filter(Boolean).join(style.dim(" · ")) : undefined],
       ["Repo", repoLine],
+      ["Read", session?.stats ? readLine(session.stats) : undefined],
       ["Phase", summary.workPhase],
       ...checks.map((check, index): [string, string] => [index === 0 ? "Checks" : "", check]),
       ...(checks.length ? [] : [["Checks", style.dim("none recorded")] as [string, string]]),
@@ -346,6 +373,12 @@ function printHandoff(packet: HandoffPacket, outcome: "copied" | "saved" | "capt
   ]);
 }
 
+function readLine(stats: SessionStats): string {
+  const parts = [plural(stats.userMessages, "request"), plural(stats.assistantMessages, "agent message"), plural(stats.toolCalls, "tool call")];
+  if (stats.unreadable) parts.push(style.yellow(`${plural(stats.unreadable, "unreadable line")} skipped`));
+  return parts.join(style.dim(" · "));
+}
+
 function packetJson(packet: HandoffPacket) {
   const summary = packet.handoffSummary!;
   return {
@@ -356,7 +389,7 @@ function packetJson(packet: HandoffPacket) {
     phase: summary.workPhase,
     nextAction: summary.nextAction,
     verification: summary.verification,
-    source: packet.sourceSession ? { agent: packet.sourceSession.source, id: packet.sourceSession.id, title: packet.sourceSession.threadName } : undefined
+    source: packet.sourceSession ? { agent: packet.sourceSession.source, id: packet.sourceSession.id, title: packet.sourceSession.threadName, models: packet.sourceSession.models, stats: packet.sourceSession.stats } : undefined
   };
 }
 

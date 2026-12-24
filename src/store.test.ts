@@ -1,3 +1,6 @@
+import { chmodSync, mkdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createContextPack } from "./pack.js";
 import { openStore } from "./store.js";
@@ -55,6 +58,40 @@ describe("store", () => {
     ]);
     expect(store.listRepoPaths()).toEqual(["/tmp/repo"]);
     store.close();
+  });
+
+  it("scopes the latest handoff to a repository", async () => {
+    isolateEnv();
+    const store = await openStore();
+    const other = packet("other", "billing", "2026-10-19T11:00:00.000Z");
+    store.saveHandoff(packet("mine", "billing", "2026-10-19T10:00:00.000Z"));
+    store.saveHandoff({ ...other, repo: { ...other.repo, repoPath: "/tmp/other" } });
+    expect(store.getLatestHandoff("billing")?.id).toBe("other");
+    expect(store.getLatestHandoff("billing", "/tmp/repo/")?.id).toBe("mine");
+    expect(store.getLatestHandoff(undefined, "/tmp/unknown")).toBeUndefined();
+    store.close();
+  });
+
+  it("upgrades a version 2 store in place, fills in list summaries, and redacts on read", async () => {
+    const { home } = isolateEnv();
+    mkdirSync(home, { recursive: true });
+    const path = join(home, "ctxpool.db");
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE handoffs (id TEXT PRIMARY KEY, task TEXT NOT NULL, created_at TEXT NOT NULL, repo_path TEXT NOT NULL, branch TEXT NOT NULL,
+      commit_hash TEXT NOT NULL, markdown_path TEXT NOT NULL, next_best_action TEXT NOT NULL, blockers_json TEXT NOT NULL, files_json TEXT NOT NULL,
+      status_json TEXT NOT NULL, packet_json TEXT NOT NULL); PRAGMA user_version = 2;`);
+    const stored = { ...packet("old"), markdown: "Use xapp-1-A0123-456-abcdef0123456789" };
+    old.prepare("INSERT INTO handoffs VALUES (?, ?, ?, ?, 'main', 'abc1234', '', 'next', '[]', '[]', '[]', ?)").run("old", "billing", stored.createdAt, "/tmp/repo", JSON.stringify(stored));
+    old.close();
+    chmodSync(path, 0o644);
+
+    for (let pass = 0; pass < 2; pass++) {
+      const store = await openStore();
+      expect(store.listHandoffItems()).toMatchObject([{ id: "old", task: "billing", nextAction: "next" }]);
+      expect(store.getHandoffById("old")?.markdown).toBe("Use [redacted-token]");
+      store.close();
+    }
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
   it("keeps writes from concurrent connections", async () => {

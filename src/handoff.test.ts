@@ -116,6 +116,24 @@ describe("handoff from a real session", () => {
     expect(packet.markdown).toContain("OPENAI_API_KEY=[redacted");
   });
 
+  it("lists the requests between the first and latest that the excerpt leaves out", async () => {
+    const repo = gitRepo();
+    const path = writeJsonl(join(env.codexHome, "sessions/r.jsonl"), [
+      codex.meta("c1", repo),
+      codex.userMessage("Build the importer."),
+      codex.userMessage("Support CSV with semicolons too."),
+      codex.agentMessage("Done with CSV. ".repeat(150)),
+      codex.userMessage("Now write the docs.")
+    ]);
+    const packet = await createHandoff({ cwd: repo, session: path, budget: 200 });
+    expect(packet.markdown).toContain("## Requests in between\n- Support CSV with semicolons too.");
+    expect(packet.markdown).toContain("The last 1 of 4 messages.");
+
+    const roomy = await createHandoff({ cwd: repo, session: path });
+    expect(roomy.markdown).not.toContain("Requests in between");
+    expect(roomy.markdown.match(/semicolons/g)).toHaveLength(1);
+  });
+
   it("writes the markdown file privately and stores the packet", async () => {
     const repo = gitRepo();
     const path = writeJsonl(join(env.codexHome, "sessions/r.jsonl"), [codex.meta("c1", repo), codex.userMessage("Continue the migration.")]);

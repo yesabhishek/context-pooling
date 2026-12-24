@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.6.0
+
+Moving a session to another agent is now one click in the UI, and a handoff no longer misses parts of the session.
+
+### Added
+
+- **Hand off a session** in the web UI: pick any Codex, Claude Code, Gemini CLI, or Antigravity session, and one click captures it, copies the handoff, and opens it. It's on the Overview and Handoffs pages and in <kbd>⌘K</kbd>.
+- `ctxpool copy [task]` copies a saved handoff again, with `--id` and `--no-transcript`.
+- **Requests in between**: when the work moved on from the first request, the handoff lists what you asked for along the way.
+- **The model** the session used, and how many requests, agent messages, and tool calls were read.
+- The transcript excerpt says how many of the session's messages it holds, and marks attached images as not included.
+- The MCP tools `get_latest_handoff`, `get_latest_agent_context`, `get_handoff_by_task`, and `get_handoff_files` take an optional `repo_path`, so agents working in different repos don't get each other's handoffs.
+- `GET /api/sessions` and `POST /api/handoffs` for the UI.
+
+### Fixed
+
+- **Long sessions** are read in full. Logs over 16 MB used to lose their middle.
+- **Claude Code**: prompts queued while the agent was working, answers to its questions, and the reason you gave for declining a command are now read. Rewound turns and declined or blocked calls no longer count as work done. Task lists kept with `TaskCreate` and `TaskUpdate` are read as the plan.
+- **Codex**: rolled-back turns and declined commands no longer count, and plans are read from `Plan` items.
+- `ctxpool sessions --all` covers every session instead of only the newest few and says when `--limit` hides some, and an ambiguous `--session` prefix is reported instead of guessed at.
+- **Clipboard**: accented letters, emoji, and other non-ASCII text are copied correctly on macOS without a UTF-8 locale, and on Windows and WSL.
+- Switches in the UI no longer draw their thumb over the label.
+
+### Security
+
+- More secrets are redacted: Slack and Discord webhooks, Google OAuth, SendGrid, xAI, Perplexity, Tavily, Groq, Replicate, Supabase, Linear, Notion, Docker, DigitalOcean, and Shopify tokens, age keys, quoted passwords with spaces, `--password` flags, and `curl -u` credentials. Text is redacted before it's shortened, so a cut-off secret can't slip through, and commit subjects are covered too.
+- Handoffs saved by older versions are redacted again whenever they're read.
+- `~/.ctxpool`, its folders, and the database are now readable only by you. Older versions left them readable by other accounts on the machine; this is corrected the next time you run `ctxpool`.
+- Listing sessions, handing one off, and opening files are limited to the machine running the UI, even with `--host 0.0.0.0`.
+- Dependencies are updated to versions without known vulnerabilities.
+- Redacting very long lines no longer slows down sharply with length.
+
+### Changed
+
+- The handoff list loads from stored summaries instead of full transcripts and diffs, so it stays fast as handoffs add up. Existing stores are upgraded the first time they're opened.
+
 ## 0.5.0
 
 The web UI is rebuilt around handoffs instead of the pack editor.

@@ -72,7 +72,7 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
         onClick={() => onChange(!checked)}
         className={cn("relative h-[18px] w-8 shrink-0 rounded-full transition-colors", checked ? "bg-ink" : "bg-border-strong")}
       >
-        <span className={cn("absolute top-0.5 size-[14px] rounded-full bg-background shadow-sm transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
+        <span className={cn("absolute left-0 top-0.5 size-[14px] rounded-full bg-background shadow-sm transition-transform", checked ? "translate-x-4" : "translate-x-0.5")} />
       </button>
       {label}
     </label>

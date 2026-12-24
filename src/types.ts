@@ -173,6 +173,21 @@ export type SourceSession = {
   /** Summary the agent wrote when it compacted earlier context. */
   compactSummary?: string;
   links?: string[];
+  /** Models that answered in this session, most recent last. */
+  models?: string[];
+  stats?: SessionStats;
+};
+
+/** What was read from the log, so a handoff can say how much of the session it covers. */
+export type SessionStats = {
+  records: number;
+  /** Lines that were not valid JSON, other than a last line still being written. */
+  unreadable: number;
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  /** Messages that fit in `transcriptExcerpt`. */
+  excerptMessages: number;
 };
 
 export type HandoffSections = {
@@ -283,6 +298,15 @@ export type HandoffListItem = {
   blockers: number;
   tokens: number;
   transcriptItems: number;
+};
+
+/** A session on this machine that the web UI can hand off. */
+export type SessionListItem = {
+  source: SourceAgent;
+  id: string;
+  cwd?: string;
+  title?: string;
+  updatedAt: string;
 };
 
 export type UiStatus = {

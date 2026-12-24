@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -40,7 +40,21 @@ export function ensureCtxDirs(paths = getCtxPaths()): CtxPaths {
   for (const dir of [paths.home, paths.rawDir, paths.handoffsDir, paths.teamExportsDir]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  // Stores created before 0.6 were readable by other users. A CTXPOOL_HOME the user made may be shared on purpose,
+  // so tighten that folder only when it is the default one; its contents are always private.
+  const ownDirs = [paths.rawDir, paths.handoffsDir, paths.teamExportsDir, ...(process.env.CTXPOOL_HOME ? [] : [paths.home])];
+  for (const dir of ownDirs) makePrivate(dir, 0o700);
   return paths;
+}
+
+/** Remove group and other access. Does nothing on Windows, where modes don't apply. */
+export function makePrivate(path: string, mode: number): void {
+  if (process.platform === "win32") return;
+  try {
+    if (statSync(path).mode & 0o077) chmodSync(path, mode);
+  } catch {
+    // Missing, or owned by someone else.
+  }
 }
 
 /** Read config.json, falling back to defaults for anything missing or malformed. */

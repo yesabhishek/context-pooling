@@ -12,6 +12,7 @@ import { useCopy } from "@/components/ui/toast";
 const COMMANDS: { command: string; does: string }[] = [
   { command: "ctxpool handoff", does: "Capture the latest session in this repo and copy the handoff" },
   { command: "ctxpool handoff --from claude", does: "Pick the agent when several were active" },
+  { command: "ctxpool copy <task>", does: "Copy a saved handoff to the clipboard again" },
   { command: "ctxpool sessions", does: "List the sessions a handoff could use" },
   { command: "ctxpool show <task>", does: "Print the latest handoff for a task" },
   { command: "ctxpool status", does: "Show where data lives and which agents were found" }

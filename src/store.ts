@@ -1,13 +1,15 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { existsSync, readFileSync } from "node:fs";
-import type { ContextPack, HandoffPacket, HandoffSummary } from "./types.js";
-import { ensureCtxDirs, getCtxPaths } from "./paths.js";
-import { normalizeHandoffPacket } from "./handoff.js";
+import type { ContextPack, HandoffListItem, HandoffPacket, HandoffSummary } from "./types.js";
+import { ensureCtxDirs, getCtxPaths, makePrivate } from "./paths.js";
+import { normalizeHandoffPacket, summarizeHandoff } from "./handoff.js";
 import { normalizeContextPack } from "./pack.js";
+import { redactDeep } from "./redact.js";
+import { canonicalPath } from "./util.js";
 
 type Row = Record<string, SQLInputValue>;
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 let sqlite: Promise<typeof import("node:sqlite")> | undefined;
 
@@ -20,7 +22,10 @@ export async function openStore(dbPath = getCtxPaths().dbPath): Promise<CtxStore
   sqlite ||= importSqlite();
   const { DatabaseSync } = await sqlite;
   const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+  // SQLite gives its -wal and -shm files the same mode as the database, so set this before switching to WAL.
+  makePrivate(dbPath, 0o600);
+  db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+  for (const suffix of ["", "-wal", "-shm"]) makePrivate(`${dbPath}${suffix}`, 0o600);
   return new CtxStore(db);
 }
 
@@ -57,8 +62,8 @@ export class CtxStore {
       .prepare(
         `INSERT OR REPLACE INTO handoffs (
           id, task, created_at, repo_path, branch, commit_hash, markdown_path,
-          next_best_action, blockers_json, files_json, status_json, packet_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          next_best_action, blockers_json, files_json, status_json, packet_json, list_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         packet.id,
@@ -72,7 +77,8 @@ export class CtxStore {
         JSON.stringify(packet.sections.blockers),
         JSON.stringify(packet.sections.filesTouched),
         JSON.stringify(packet.sections.currentStatus),
-        JSON.stringify(packet)
+        JSON.stringify(packet),
+        JSON.stringify(summarizeHandoff(packet))
       );
   }
 
@@ -91,10 +97,37 @@ export class CtxStore {
     return this.handoffRows(task).map(rowToPacket);
   }
 
-  getLatestHandoff(task?: string): HandoffPacket | undefined {
-    const row = task
-      ? this.get("SELECT * FROM handoffs WHERE task = ? ORDER BY created_at DESC LIMIT 1", task)
-      : this.get("SELECT * FROM handoffs ORDER BY created_at DESC LIMIT 1");
+  /**
+   * The compact list the web UI polls. Reads summaries saved next to each packet, so it stays fast however large the
+   * transcripts are. Rows written by older versions get their summary on first read.
+   */
+  listHandoffItems(): HandoffListItem[] {
+    return this.all("SELECT id, list_json FROM handoffs ORDER BY created_at DESC").flatMap((row) => {
+      if (row.list_json) return [JSON.parse(String(row.list_json)) as HandoffListItem];
+      const packet = this.getHandoffById(String(row.id));
+      if (!packet) return [];
+      const item = summarizeHandoff(packet);
+      this.db.prepare("UPDATE handoffs SET list_json = ? WHERE id = ?").run(JSON.stringify(item), item.id);
+      return [item];
+    });
+  }
+
+  /** The newest handoff, optionally for one task, and optionally only from the repository at `repoPath`. */
+  getLatestHandoff(task?: string, repoPath?: string): HandoffPacket | undefined {
+    const where: string[] = [];
+    const params: string[] = [];
+    if (task) {
+      where.push("task = ?");
+      params.push(task);
+    }
+    if (repoPath) {
+      const target = canonicalPath(repoPath);
+      const paths = this.listRepoPaths().filter((path) => canonicalPath(path) === target);
+      if (!paths.length) return undefined;
+      where.push(`repo_path IN (${paths.map(() => "?").join(", ")})`);
+      params.push(...paths);
+    }
+    const row = this.get(`SELECT * FROM handoffs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 1`, ...params);
     return row ? rowToPacket(row) : undefined;
   }
 
@@ -169,7 +202,8 @@ export class CtxStore {
         blockers_json TEXT NOT NULL,
         files_json TEXT NOT NULL,
         status_json TEXT NOT NULL,
-        packet_json TEXT NOT NULL
+        packet_json TEXT NOT NULL,
+        list_json TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_handoffs_task_created ON handoffs(task, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_handoffs_created ON handoffs(created_at DESC);
@@ -181,8 +215,20 @@ export class CtxStore {
         pack_json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_context_packs_updated ON context_packs(updated_at DESC);
-      PRAGMA user_version = ${SCHEMA_VERSION};
     `);
+    // CREATE TABLE IF NOT EXISTS leaves an older table as it was. Another process may be migrating at the same time.
+    if (!this.hasListColumn()) {
+      try {
+        this.db.exec("ALTER TABLE handoffs ADD COLUMN list_json TEXT");
+      } catch (error) {
+        if (!this.hasListColumn()) throw error;
+      }
+    }
+    this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
+
+  private hasListColumn(): boolean {
+    return this.all("SELECT name FROM pragma_table_info('handoffs')").some((row) => row.name === "list_json");
   }
 
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
@@ -213,7 +259,8 @@ function rowToSummary(row: Row): HandoffSummary {
 function rowToPacket(row: Row): HandoffPacket {
   const packet = JSON.parse(String(row.packet_json)) as HandoffPacket;
   if (!packet.markdown && existsSync(String(row.markdown_path))) packet.markdown = readFileSync(String(row.markdown_path), "utf8");
-  return normalizeHandoffPacket(packet);
+  // Redacted at capture, but by the rules of the version that captured it; apply today's before anything reads it.
+  return normalizeHandoffPacket(redactDeep(packet));
 }
 
 function rowToContextPack(row: Row): ContextPack {

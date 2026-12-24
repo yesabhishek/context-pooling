@@ -56,7 +56,7 @@ export function captureGitSnapshot(cwd = process.cwd()): GitSnapshot {
     diffStat: git(["diff", base, "--shortstat", "--no-ext-diff"], repoPath).trim(),
     diffPatch: patch.patch,
     diffPatchTruncated: patch.truncated,
-    recentCommits: limit(git(["log", "--oneline", "-5"], repoPath).split("\n"), 5)
+    recentCommits: limit(redactSecrets(git(["log", "--oneline", "-5"], repoPath)).split("\n"), 5)
   };
 }
 

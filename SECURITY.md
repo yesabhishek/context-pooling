@@ -15,5 +15,6 @@ Please report security issues privately before opening a public issue. If no pri
 
 - The UI binds to `127.0.0.1` by default.
 - Do not expose the UI on a public network interface unless you have added appropriate access controls.
-- Review context packs and team exports before sharing them externally.
+- Listing sessions, handing one off, and opening files work only from the machine running the UI, even with `--host 0.0.0.0`. Saved handoffs, context packs, and file previews from the repositories in those handoffs are still open to anyone who can reach the port.
+- Redaction matches known secret formats and common assignments. It can miss a secret with no recognizable shape, so review handoffs, context packs, and team exports before sharing them externally.
 - Raw transcripts are excluded or redacted by default in export paths where possible, but users remain responsible for reviewing generated artifacts.

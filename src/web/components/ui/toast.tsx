@@ -42,6 +42,22 @@ export function useCopy() {
 }
 
 /**
+ * Copy text that is still being fetched, and report whether it worked. Browsers only allow a copy during the click,
+ * so hand the clipboard a promise straight away; where that isn't supported, copy once the text arrives.
+ */
+export function useCopyLater() {
+  return React.useCallback(async (pending: Promise<string>): Promise<boolean> => {
+    try {
+      const blob = pending.then((text) => new Blob([text], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+      return true;
+    } catch {
+      return writeClipboard(await pending);
+    }
+  }, []);
+}
+
+/**
  * The Clipboard API only exists on secure origins, so `ctxpool ui --host 0.0.0.0` opened from another
  * device has none; fall back to a selected textarea there.
  */

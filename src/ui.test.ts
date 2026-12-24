@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isLocalRequest, isValidContextPackBody, readRepoFileForView, startUi, type RunningUi } from "./ui.js";
 import { openStore } from "./store.js";
-import { isolateEnv, tempDir } from "./test-helpers.js";
+import { claude, gitRepo, isolateEnv, tempDir, writeJsonl } from "./test-helpers.js";
+import { encodeClaudeProjectPath } from "./session.js";
 import type { HandoffPacket } from "./types.js";
 
 function packet(id: string, task: string): HandoffPacket {
@@ -89,8 +90,9 @@ describe("request guards", () => {
 
 describe("server", () => {
   let ui: RunningUi;
+  let env: ReturnType<typeof isolateEnv>;
   beforeAll(async () => {
-    isolateEnv();
+    env = isolateEnv();
     ui = await startUi({ port: 0, fallback: false });
   });
   afterAll(() => ui.close());
@@ -136,6 +138,34 @@ describe("server", () => {
 
     const status = (await (await request("/api/status")).json()) as { handoffCount: number; latestAt: string };
     expect(status).toMatchObject({ handoffCount: 2, latestAt: "2026-10-19T00:00:02.000Z" });
+  });
+
+  it("lists sessions and captures one by id", async () => {
+    const repo = gitRepo();
+    const log = (id: string, cwd: string) =>
+      writeJsonl(join(env.claudeHome, "projects", encodeClaudeProjectPath(cwd), `${id}.jsonl`), [claude.user(cwd, "Use API_KEY=abc123def for the importer.", { sessionId: id })]);
+    log("s1", repo);
+    log("gone", "/no/such/folder");
+
+    const { sessions } = (await (await request("/api/sessions")).json()) as { sessions: Record<string, unknown>[] };
+    expect(sessions.map((session) => session.id).sort()).toEqual(["gone", "s1"]);
+    expect(sessions[0]).not.toHaveProperty("path");
+    expect(JSON.stringify(sessions)).not.toContain("abc123def");
+
+    const post = (body: unknown, headers: Record<string, string> = {}) =>
+      request("/api/handoffs", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const created = await post({ source: "claude", sessionId: "s1", includeTranscript: false });
+    expect(created.status).toBe(201);
+    const { handoff, markdown } = (await created.json()) as { handoff: { id: string; source: string }; markdown: string };
+    expect(handoff.source).toBe("claude");
+    expect(markdown).toContain("API_KEY=[redacted]");
+    expect(markdown).not.toContain("Recent transcript");
+    expect((await request(`/api/handoffs/${handoff.id}`)).status).toBe(200);
+
+    expect((await post({ source: "claude", sessionId: "/etc/passwd" })).status).toBe(404);
+    expect((await post({ source: "claude", sessionId: "gone" })).status).toBe(422);
+    expect((await post({ source: "nope", sessionId: "s1" })).status).toBe(400);
+    expect((await post({ source: "claude", sessionId: "s1" }, { origin: "https://evil.example" })).status).toBe(403);
   });
 
   it("creates and deletes a pack", async () => {
